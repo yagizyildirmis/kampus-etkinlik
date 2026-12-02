@@ -4,6 +4,13 @@ import { connectDatabase } from "./config/database.js";
 
 const PORT = process.env.PORT || 3000;
 
+// Token'lar JWT_SECRET ile imzalanır. Yoksa sunucu hiç açılmaz;
+// koda yedek bir secret yazılmaz (yazılırsa herkesin gördüğü kodda olur).
+if (!process.env.JWT_SECRET) {
+  console.error("JWT_SECRET tanımlı değil. backend/.env dosyasına ekle.");
+  process.exit(1);
+}
+
 // Önce veritabanı, sonra sunucu
 try {
   await connectDatabase();
