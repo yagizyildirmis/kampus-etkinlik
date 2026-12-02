@@ -2,12 +2,22 @@ import mongoose from "mongoose";
 import { Event } from "../models/event-model.js";
 import { todayStart } from "../utils/date.js";
 
-// İstemcinin değiştiremeyeceği alanlar (MongoDB ve timestamps yönetir)
-const KORUNAN_ALANLAR = ["_id", "createdAt", "updatedAt", "__v"];
+// İstemcinin değiştiremeyeceği alanlar (MongoDB, timestamps ve sahiplik)
+const KORUNAN_ALANLAR = ["_id", "createdAt", "updatedAt", "__v", "owner"];
 
 // Aynı 404 yanıtı tek yerde
 function notFound(res) {
   return res.status(404).json({ error: { message: "Event not found" } });
+}
+
+function forbidden(res) {
+  return res.status(403).json({ error: { message: "You can only change your own events" } });
+}
+
+// owner bir ObjectId, req.user.id bir metin: doğrudan === her zaman "farklı" çıkar.
+// İkisi de metne çevrilip öyle karşılaştırılır.
+function sahibiMi(event, req) {
+  return Boolean(event.owner) && String(event.owner) === String(req.user.id);
 }
 
 // Schema kuralı (ValidationError) ya da yanlış tür/tarih (CastError) → 400
@@ -64,7 +74,8 @@ export async function getEventById(req, res, next) {
 // Zorunlu alan, enum, minlength, tarih biçimi gibi kuralları schema denetler; burada 400'e çevrilir
 export async function createEvent(req, res, next) {
   try {
-    const event = await Event.create(req.body ?? {});
+    // Önce body, SONRA owner: body'ye sahte "owner" yazılsa bile token'daki kazanır
+    const event = await Event.create({ ...(req.body ?? {}), owner: req.user.id });
     res.status(201).json(event);
   } catch (err) {
     if (isClientError(err)) {
@@ -79,6 +90,11 @@ export async function updateEvent(req, res, next) {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return notFound(res);
 
+    // Önce bul, sonra "bu kimin?" diye sor, en son değiştir
+    const event = await Event.findById(req.params.id);
+    if (!event) return notFound(res); // yoksa kimin olduğu sorulamaz → önce 404
+    if (!sahibiMi(event, req)) return forbidden(res); // başkasının etkinliği → body ne olursa olsun 403
+
     const body = req.body ?? {};
     if (Object.keys(body).length === 0) {
       return res.status(400).json({ error: { message: "Body is empty" } });
@@ -91,11 +107,8 @@ export async function updateEvent(req, res, next) {
         .json({ error: { message: `${korunan.join(", ")} cannot be changed` } });
     }
 
-    const event = await Event.findByIdAndUpdate(req.params.id, body, {
-      returnDocument: "after", // yanıtta güncellenmiş kayıt dönsün
-      runValidators: true, // schema kuralları güncellemede de çalışsın
-    });
-    if (!event) return notFound(res);
+    event.set(body);
+    await event.save(); // save schema kurallarını (enum, min, tarih...) çalıştırır
     res.json(event);
   } catch (err) {
     if (isClientError(err)) {
@@ -110,8 +123,11 @@ export async function deleteEvent(req, res, next) {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return notFound(res);
 
-    const event = await Event.findByIdAndDelete(req.params.id);
+    const event = await Event.findById(req.params.id);
     if (!event) return notFound(res); // aynı kaydı ikinci kez silmek de buraya düşer
+    if (!sahibiMi(event, req)) return forbidden(res);
+
+    await event.deleteOne();
     res.status(204).end();
   } catch (err) {
     next(err);
